@@ -411,6 +411,19 @@ def _resolve_possible_deps(
             if info.feature_cfg:
                 dep["feature_cfg"] = info.feature_cfg
 
+def _fail_lockfile_out_of_sync(cargo_metadata, package_name, dep_package, req, locked_versions):
+    if locked_versions:
+        problem = "%s requires %s %s but Cargo.lock has %s" % (package_name, dep_package, req, ", ".join(locked_versions))
+    else:
+        problem = "%s depends on %s but Cargo.lock does not list it as a dependency of %s" % (package_name, dep_package, package_name)
+    fail(("ERROR: Cargo.lock out of sync: %s.\n\n" +
+          "Run `cargo update --workspace` (or `cargo generate-lockfile`) in %s to update Cargo.lock.\n\n" +
+          "If this is incorrect, please set `validate_lockfile = False` in `crate.from_cargo`\n" +
+          "and file a bug at https://github.com/hermeticbuild/rules_rs/issues/new") % (
+        problem,
+        cargo_metadata.get("workspace_root", "the Cargo workspace"),
+    ))
+
 def resolve_cargo_workspace_members(
         ctx,
         *,
@@ -488,6 +501,11 @@ def resolve_cargo_workspace_members(
             dep_package = _dep_package_name(dep)
             locked_version = select_dependency_version(dep, locked)
             if not locked_version:
+                # Cargo locks every dependency of every workspace member, whatever
+                # its kind, target or optionality, so a miss means Cargo.toml
+                # changed after Cargo.lock was written.
+                if validate_lockfile:
+                    _fail_lockfile_out_of_sync(cargo_metadata, package["name"], dep_package, dep.get("req"), locked.get(dep_package))
                 continue
             dep_fq = fq_crate(dep_package, locked_version)
             is_first_party_dep = not source and (dep_package, locked_version) in workspace_member_keys
@@ -495,14 +513,7 @@ def resolve_cargo_workspace_members(
             if validate_lockfile and source and source.startswith("registry+"):
                 req = dep["req"]
                 if req and not select_matching_version(req, [locked_version]):
-                    fail(("ERROR: Cargo.lock out of sync: %s requires %s %s but Cargo.lock has %s.\n\n" +
-                          "If this is incorrect, please set `validate_lockfile = False` in `crate.from_cargo`\n" +
-                          "and file a bug at https://github.com/hermeticbuild/rules_rs/issues/new") % (
-                        package["name"],
-                        dep_package,
-                        req,
-                        locked_version,
-                    ))
+                    _fail_lockfile_out_of_sync(cargo_metadata, package["name"], dep_package, req, [locked_version])
 
             features = dep.get("features", [])
             if dep.get("uses_default_features"):
